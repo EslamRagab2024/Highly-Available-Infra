@@ -1,4 +1,0 @@
-workflow-aggregator
-git
-credentials-binding
-timestamper

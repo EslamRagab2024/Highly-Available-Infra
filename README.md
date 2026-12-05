@@ -1,6 +1,6 @@
-# Highly Available AWS Infrastructure with Terraform, Ansible, Jenkins and Prometheus/Grafana
+# Highly Available AWS Infrastructure with Terraform, Ansible and Prometheus/Grafana
 
-A two-tier web application on AWS built to **keep serving traffic when a server or an Availability Zone is unavailable**. Everything is code: Terraform provisions the infrastructure, Ansible configures the monitoring stack, Jenkins pipelines are provided for deployment, and every change to the Terraform state sends an e-mail.
+A two-tier web application on AWS built to **keep serving traffic when a server or an Availability Zone is unavailable**. Everything is code: Terraform provisions the infrastructure, Ansible configures the monitoring stack, and every change to the Terraform state sends an e-mail.
 
 ![Architecture](docs/ArchitectureHA.drawio.png)
 
@@ -21,7 +21,7 @@ The source of the diagram is `docs/architecture.drawio` (open it with https://ap
 |---|---|
 | Infrastructure as code | Terraform (modules, workspaces, S3 backend with lock file) |
 | Configuration | Ansible (roles, Jinja templates, Vault) |
-| CI/CD | Jenkins (Docker image with Terraform, Ansible, AWS CLI), parameterised pipelines |
+| CI/CD | Jenkins pipelines (planned next step) |
 | Compute and network | VPC, subnets, IGW, route tables, security groups, ALB, Auto Scaling Group, NAT instances |
 | Data | RDS PostgreSQL, ElastiCache Redis |
 | Monitoring | Prometheus, Alertmanager, Grafana, blackbox exporter, node exporter, Slack |
@@ -36,7 +36,6 @@ terraform/    root module + modules/ (network, security, nat, compute, alb, app_
               database, cache, secrets, monitoring) + environments/{dev,prod}.tfvars
 ansible/      roles: common, docker, node_exporter, monitoring
 app/          Flask app, Dockerfile (with a test stage) and pytest tests
-jenkins/      Jenkins image and the two pipelines (Jenkinsfile.infra, Jenkinsfile.app)
 scripts/      terraform-env.sh (init, workspace, tfvars), wait-instance-refresh.sh
 docs/         architecture diagram and screenshots
 ```
@@ -52,6 +51,17 @@ Alertmanager sends firing and resolved alerts to Slack.
 ![Slack alert](docs/alert-slack.png)
 
 Prometheus discovers the app servers automatically through EC2 service discovery (tags), so servers created by the Auto Scaling Group are monitored without any change.
+
+## Deployment status
+
+| Part | Status |
+|---|---|
+| Terraform: `dev` and `prod` environments | Deployed and tested on AWS (traffic spread over two AZs, database and cache reachable from both app servers) |
+| App image | Built and pushed to Docker Hub, running on the Auto Scaling Group |
+| Ansible monitoring (Prometheus, Grafana, Alertmanager) | Deployed, all targets `up` |
+| Slack alerts | Firing and resolved messages received |
+| State governance (S3 -> Lambda -> SES) | E-mail received after each change |
+| CI/CD with Jenkins | Planned next step |
 
 ## How to run it
 
@@ -98,3 +108,4 @@ When you are done: `scripts/terraform-env.sh prod destroy`. The prod environment
 
 - The bastion host and the monitoring server are single instances to keep the lab inside a small budget. Losing their Availability Zone loses SSH access or dashboards, not the website. They could become Auto Scaling Groups of one.
 - The app is served over plain HTTP. With a domain, an ACM certificate and an HTTPS listener would be added.
+- The first deployment was done by hand from a VM (Terraform, Ansible, `docker push`). Releasing through a Jenkins pipeline (test, build, push, rolling deploy) is the next step.
