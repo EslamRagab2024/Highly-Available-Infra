@@ -1,91 +1,101 @@
-# Highly Available AWS Infrastructure: Terraform + Jenkins + Ansible + Monitoring
+# Highly Available AWS Infrastructure with Terraform, Ansible, Jenkins and Prometheus/Grafana
 
-A two-tier web application on AWS, built so that **it survives failures**, and **proved** with chaos drills.
+A two-tier web application on AWS built to **keep serving traffic when a server or an Availability Zone is unavailable**. Everything is code: Terraform provisions the infrastructure, Ansible configures the monitoring stack, Jenkins pipelines are provided for deployment, and every change to the Terraform state sends an e-mail.
 
-- **Terraform**: one module per component (network, security, nat, compute, alb, app_asg, database, cache, secrets, monitoring). Two environments through **workspaces** (`dev` in us-east-1, `prod` in eu-central-1) and one `.tfvars` file each.
-- **High availability (prod)**: 2 AZs, Application Load Balancer, Auto Scaling Group (min 2, max 3, scales on CPU 50%), RDS Multi-AZ, Redis with a replica, a NAT instance per AZ.
-- **Jenkins** (on your own VM): `Jenkinsfile.infra` (parameter `ENV`) and `Jenkinsfile.app` (test, build, push, rolling deploy).
-- **Ansible**: configures the bastion and the monitoring server (Prometheus, Alertmanager, Grafana, blackbox exporter, node exporter).
-- **Slack**: alerts from Alertmanager.
-- **State governance**: Terraform state in S3 (versioned, encrypted, with lock file). Every state change triggers **S3 event, Lambda, SES e-mail**.
-- **Chaos drills**: `chaos/`.
+![Architecture](docs/ArchitectureHA.drawio.png)
 
-> **Status: written and statically checked, NOT yet run against a real AWS account.** Expect to fix small things on the first `apply`. Read "Costs" before you start.
+The source of the diagram is `docs/architecture.drawio` (open it with https://app.diagrams.net).
 
-Architecture diagram: open `docs/architecture.drawio` in https://app.diagrams.net
+## What it does
 
-## Layout
+- **Two environments from the same code**: `dev` and `prod` are Terraform **workspaces**, each with its own `.tfvars` file. `dev` is small and cheap (1 app server, single-AZ database). `prod` is highly available.
+- **High availability (prod)**: 2 Availability Zones, an Application Load Balancer, an Auto Scaling Group (min 2, max 3, target tracking on 50% CPU), RDS PostgreSQL Multi-AZ, Redis with a replica, and one NAT instance per AZ.
+- **Private by default**: app servers, database and cache live in private subnets. SSH goes through a bastion host that only accepts your IP.
+- **No secrets in Git**: the database password is stored in SSM Parameter Store (SecureString) and read by the app through its IAM role.
+- **Monitoring and alerts**: Prometheus, Alertmanager, Grafana and the blackbox exporter, with alerts delivered to Slack.
+- **State governance**: Terraform state lives in a versioned, encrypted S3 bucket with locking. Each state change triggers S3 event -> Lambda -> SES and sends an e-mail saying which environment changed and when.
+
+## Stack
+
+| Area | Tools |
+|---|---|
+| Infrastructure as code | Terraform (modules, workspaces, S3 backend with lock file) |
+| Configuration | Ansible (roles, Jinja templates, Vault) |
+| CI/CD | Jenkins (Docker image with Terraform, Ansible, AWS CLI), parameterised pipelines |
+| Compute and network | VPC, subnets, IGW, route tables, security groups, ALB, Auto Scaling Group, NAT instances |
+| Data | RDS PostgreSQL, ElastiCache Redis |
+| Monitoring | Prometheus, Alertmanager, Grafana, blackbox exporter, node exporter, Slack |
+| Serverless | S3 event notifications, Lambda (Python), SES |
+| App | Python / Flask in a Docker container |
+
+## Repository layout
+
 ```
 bootstrap/    run once, local state: state bucket, SES identities, Lambda, S3 notification
-terraform/    root + modules/ + environments/{dev,prod}.tfvars
+terraform/    root module + modules/ (network, security, nat, compute, alb, app_asg,
+              database, cache, secrets, monitoring) + environments/{dev,prod}.tfvars
 ansible/      roles: common, docker, node_exporter, monitoring
-app/          Flask app (+ Dockerfile with a test stage, pytest)
-jenkins/      Jenkins image (Terraform, Ansible, AWS CLI, Docker CLI) + the two Jenkinsfiles
-scripts/      terraform-env.sh (init/workspace/tfvars), wait-instance-refresh.sh
-chaos/        drill scripts and results template
+app/          Flask app, Dockerfile (with a test stage) and pytest tests
+jenkins/      Jenkins image and the two pipelines (Jenkinsfile.infra, Jenkinsfile.app)
+scripts/      terraform-env.sh (init, workspace, tfvars), wait-instance-refresh.sh
+docs/         architecture diagram and screenshots
 ```
 
-## 1. Bootstrap (once)
+## Monitoring and alerting
+
+Grafana is provisioned from code. It shows running instances, health per Availability Zone, CPU, requests per second and latency per instance.
+
+![Grafana dashboard](docs/grafana.png)
+
+Alertmanager sends firing and resolved alerts to Slack.
+
+![Slack alert](docs/alert-slack.png)
+
+Prometheus discovers the app servers automatically through EC2 service discovery (tags), so servers created by the Auto Scaling Group are monitored without any change.
+
+## How to run it
+
+Requirements: an AWS account with credentials configured, Terraform >= 1.11, Ansible, Docker.
+
 ```bash
-cd bootstrap
-cp terraform.tfvars.example terraform.tfvars     # your sender/recipient e-mails
+# 1. Once: state bucket, SES identities (click the verification e-mail), Lambda
+cd bootstrap && cp terraform.tfvars.example terraform.tfvars   # your e-mails
 terraform init && terraform apply
-```
-Then **open both e-mails from AWS SES and click the verification link** (SES sandbox needs sender and recipient verified).
-Save the output `state_bucket`.
+export TF_STATE_BUCKET=$(terraform output -raw state_bucket)
+cd ..
 
-## 2. Deploy an environment by hand
-```bash
-export TF_STATE_BUCKET=<state_bucket>
-export TF_VAR_db_password='<letters and digits only, 12+ chars>'
-export TF_VAR_admin_cidrs='["<your-public-ip>/32"]'
-export TF_VAR_app_image='<dockerhub-user>/ha-demo-app:1'    # build and push app/ first (see below)
-scripts/terraform-env.sh dev plan
-scripts/terraform-env.sh dev apply
-```
-Terraform prints the bastion IP (local-exec) and writes `ansible/inventory.ini`.
+# 2. Build and push the app image
+docker build -t <dockerhub-user>/ha-demo-app:1 app && docker push <dockerhub-user>/ha-demo-app:1
 
-Build the image the first time:
-```bash
-docker build -t <user>/ha-demo-app:1 app && docker push <user>/ha-demo-app:1
-```
+# 3. Pick an environment (dev or prod)
+export TF_VAR_db_password='<letters and digits, 12+ chars>'
+export TF_VAR_admin_cidrs="[\"$(curl -s https://checkip.amazonaws.com)/32\"]"
+export TF_VAR_app_image='<dockerhub-user>/ha-demo-app:1'
+scripts/terraform-env.sh prod plan
+scripts/terraform-env.sh prod apply
 
-## 3. Monitoring (prod)
-```bash
-cp ansible/group_vars/all/vault.yml.example ansible/group_vars/all/vault.yml   # slack_webhook_url, grafana_admin_password
-ansible-vault encrypt ansible/group_vars/all/vault.yml
-cd ansible && ansible-galaxy collection install -r requirements.yml
+# 4. Monitoring (Prometheus, Grafana, Alertmanager -> Slack)
+cd ansible
+cp group_vars/all/vault.yml.example group_vars/all/vault.yml   # Slack webhook, Grafana password
+ansible-vault encrypt group_vars/all/vault.yml
+ansible-galaxy collection install -r requirements.yml
 ansible-playbook site.yml --ask-vault-pass
 ```
-Grafana and Prometheus listen on localhost only. Open Grafana through the bastion:
-```bash
-cd terraform && terraform workspace select prod
-eval "$(terraform output -raw grafana_tunnel_command)"      # then http://localhost:3001
-```
 
-## 4. Jenkins
-```bash
-cd jenkins && docker compose up -d --build        # http://<vm-ip>:8080
-```
-Credentials to create (Manage Jenkins, Credentials): `aws-credentials` (username/password = access key id/secret), `tf-state-bucket`, `db-password`, `admin-cidrs` (secret text, e.g. `["1.2.3.4/32"]`), `slack-webhook`, `grafana-password`, `dockerhub` (username/password).
-Create two Pipeline jobs from SCM: `jenkins/Jenkinsfile.infra` and `jenkins/Jenkinsfile.app`. The Jenkins VM needs to reach the bastion over SSH (your `admin_cidrs` must include its public IP).
+Grafana and Prometheus listen on localhost only. Open Grafana through an SSH tunnel via the bastion.
 
-## 5. Chaos
-See `chaos/README.md`.
+When you are done: `scripts/terraform-env.sh prod destroy`. The prod environment costs money while it runs.
 
-## Application endpoints
-`/` instance id and AZ, `/health`, `/db`, `/cache`, `/load?seconds=N` (burns CPU, for the scale-out drill), `/crash` (needs `ENABLE_CHAOS=true`), `/metrics`.
+## Problems I hit and how I solved them
 
-## Security notes
-- No secrets in Git: the DB password is passed as `TF_VAR_db_password`, stored in SSM Parameter Store (SecureString), read by the instances through their IAM role.
-- App and database are in private subnets; SSH only through the bastion; SSM Session Manager is enabled as a second way in.
-- IMDSv2 required, EBS encrypted, S3 state bucket private and versioned.
-- The Terraform state still contains the DB password (as every Terraform state does): that is why the bucket is private and every change e-mails you.
+- **NAT instance killed by the kernel (OOM).** On a 1 GB instance `dnf` was killed while installing packages, so the NAT never got configured and the private servers had no internet. Fixed by adding swap and replacing `iptables-services` with `nft`, which is already in RHEL 9. Terraform now recreates the NAT when its script changes (`user_data_replace_on_change`).
+- **Terraform apply interrupted by a network drop.** The load balancer, database and Redis were created, but Terraform marked them *tainted* and would have rebuilt them. I checked their real state with the AWS CLI and used `terraform untaint`, so the next apply only created what was missing.
+- **Invalid RDS password.** RDS rejects `/`, `@`, `"` and spaces. The apply stopped half way and resumed cleanly because the state recorded what already existed.
+- **New AWS region blocked by account validation.** EC2 returned `PendingVerification` in a region the account had never used. I destroyed the partial stack first (so no resources were orphaned), then moved `prod` to another region by changing a single variable.
+- **SSH suddenly refused.** My public IP had changed and no longer matched the `admin_cidrs` allowed by the bastion security group. Updating the variable and applying fixed it.
 
-## Costs (important)
-Prod runs about 2-3 app servers, 2 NAT instances, bastion, monitoring server, Multi-AZ RDS, 2 Redis nodes, and an ALB. The cost figures I gave are estimates, check the AWS Pricing pages. **Run a session, then `scripts/terraform-env.sh <env> destroy`.** Never leave prod running overnight. Create an AWS Budget alert first.
+## Known limitations
 
-## Known limits
-- Bastion and monitoring are single instances (documented design choice; could become Auto Scaling Groups of 1).
-- Free-plan accounts may restrict instance types or Multi-AZ; if `apply` is refused, change `instance_type`/`db_multi_az` in the tfvars.
-- The app listens on plain HTTP (no domain/certificate). With a domain, add ACM and an HTTPS listener.
+- The bastion host and the monitoring server are single instances to keep the lab inside a small budget. Losing their Availability Zone loses SSH access or dashboards, not the website. They could become Auto Scaling Groups of one.
+- The app is served over plain HTTP. With a domain, an ACM certificate and an HTTPS listener would be added.
+- The Jenkins pipelines are written but have not been run end to end yet.
