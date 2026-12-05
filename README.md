@@ -4,7 +4,6 @@ A two-tier web application on AWS built to **keep serving traffic when a server 
 
 ![Architecture](docs/ArchitectureHA.drawio.png)
 
-The source of the diagram is `docs/architecture.drawio` (open it with https://app.diagrams.net).
 
 ## What it does
 
