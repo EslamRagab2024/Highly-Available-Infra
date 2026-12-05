@@ -98,4 +98,4 @@ When you are done: `scripts/terraform-env.sh prod destroy`. The prod environment
 
 - The bastion host and the monitoring server are single instances to keep the lab inside a small budget. Losing their Availability Zone loses SSH access or dashboards, not the website. They could become Auto Scaling Groups of one.
 - The app is served over plain HTTP. With a domain, an ACM certificate and an HTTPS listener would be added.
-- The Jenkins pipelines are written but have not been run end to end yet.
+- Jenkins: the infrastructure pipeline (`Jenkinsfile.infra`, parameter `ENV`) ran successfully against `prod` in `plan` mode. The application pipeline (`Jenkinsfile.app`: test, build, push, rolling deploy) is written but has not been run yet.
