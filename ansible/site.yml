@@ -1,0 +1,22 @@
+---
+# Configures the two hosts Ansible manages: the bastion and the monitoring server.
+# The app instances are NOT configured here: user_data does it at boot and the
+# Auto Scaling Group replaces them. Run after `terraform apply`.
+- name: Docker on the monitoring server
+  hosts: monitoring
+  become: true
+  roles:
+    - common
+    - docker
+
+- name: Host metrics (node_exporter)
+  hosts: bastion:monitoring
+  become: true
+  roles:
+    - node_exporter
+
+- name: Monitoring stack (Prometheus, Alertmanager, Grafana, Blackbox)
+  hosts: monitoring
+  become: true
+  roles:
+    - monitoring

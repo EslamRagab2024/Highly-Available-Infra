@@ -1,0 +1,7 @@
+---
+# Re-applies only the monitoring stack (after editing rules, dashboards, Slack channel...).
+- name: Monitoring stack
+  hosts: monitoring
+  become: true
+  roles:
+    - monitoring

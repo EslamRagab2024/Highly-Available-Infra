@@ -1,0 +1,39 @@
+#!/bin/bash
+# Runs once when an instance boots. No secrets here: the app reads the DB password from SSM itself.
+set -euxo pipefail
+exec > >(tee /var/log/user-data.log) 2>&1
+
+# Swap so a 1 GB instance does not get OOM-killed.
+fallocate -l 1G /swapfile
+chmod 600 /swapfile
+mkswap /swapfile
+swapon /swapfile
+echo '/swapfile none swap sw 0 0' >> /etc/fstab
+
+# The NAT instance may still be starting: wait until the internet is reachable.
+until curl -sSf -m 5 -o /dev/null https://download.docker.com/linux/centos/docker-ce.repo; do
+  sleep 10
+done
+
+# Docker CE (replacing the Podman packages that ship with RHEL).
+dnf remove -y podman podman-docker buildah || true
+curl -fsSL https://download.docker.com/linux/centos/docker-ce.repo -o /etc/yum.repos.d/docker-ce.repo
+dnf install -y docker-ce docker-ce-cli containerd.io
+systemctl enable --now docker
+
+# Host metrics for Prometheus (port 9100).
+docker run -d --name node-exporter --restart always --net host --pid host \
+  -v /:/host:ro,rslave \
+  prom/node-exporter:v${node_exporter_tag} --path.rootfs=/host
+
+# The application.
+docker run -d --name app --restart always \
+  -p ${app_port}:${app_port} \
+  -e PORT=${app_port} \
+  -e AWS_DEFAULT_REGION=${region} \
+  -e DB_HOST=${db_host} \
+  -e DB_NAME=${db_name} \
+  -e DB_USER=${db_user} \
+  -e REDIS_HOST=${redis_host} \
+  -e SSM_DB_PASSWORD_PARAM=${db_password_param} \
+  ${app_image}

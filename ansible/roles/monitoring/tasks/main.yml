@@ -1,0 +1,90 @@
+---
+- name: Create the monitoring directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "{{ monitoring_dir }}"
+    - "{{ monitoring_dir }}/prometheus"
+    - "{{ monitoring_dir }}/alertmanager"
+    - "{{ monitoring_dir }}/grafana/provisioning/datasources"
+    - "{{ monitoring_dir }}/grafana/provisioning/dashboards"
+    - "{{ monitoring_dir }}/grafana/dashboards"
+    - "{{ monitoring_dir }}/secrets"
+
+# Secrets live in files (not in the compose file or the image), owned by the
+# user id each container runs as.
+- name: Slack webhook for Alertmanager
+  ansible.builtin.copy:
+    content: "{{ slack_webhook_url }}"
+    dest: "{{ monitoring_dir }}/secrets/slack_webhook"
+    owner: "65534"
+    group: "65534"
+    mode: "0400"
+  no_log: true
+  notify: Restart monitoring stack
+
+- name: Grafana admin password
+  ansible.builtin.copy:
+    content: "{{ grafana_admin_password }}"
+    dest: "{{ monitoring_dir }}/secrets/grafana_admin_password"
+    owner: "472"
+    group: "472"
+    mode: "0400"
+  no_log: true
+  notify: Restart monitoring stack
+
+- name: Prometheus configuration
+  ansible.builtin.template:
+    src: prometheus.yml.j2
+    dest: "{{ monitoring_dir }}/prometheus/prometheus.yml"
+    mode: "0644"
+  notify: Restart monitoring stack
+
+- name: Prometheus alert rules
+  ansible.builtin.copy:
+    src: alert_rules.yml
+    dest: "{{ monitoring_dir }}/prometheus/alert_rules.yml"
+    mode: "0644"
+  notify: Restart monitoring stack
+
+- name: Alertmanager configuration
+  ansible.builtin.template:
+    src: alertmanager.yml.j2
+    dest: "{{ monitoring_dir }}/alertmanager/alertmanager.yml"
+    mode: "0644"
+  notify: Restart monitoring stack
+
+- name: Grafana datasource
+  ansible.builtin.copy:
+    src: grafana-datasource.yml
+    dest: "{{ monitoring_dir }}/grafana/provisioning/datasources/prometheus.yml"
+    mode: "0644"
+  notify: Restart monitoring stack
+
+- name: Grafana dashboard provider
+  ansible.builtin.copy:
+    src: grafana-dashboard-provider.yml
+    dest: "{{ monitoring_dir }}/grafana/provisioning/dashboards/provider.yml"
+    mode: "0644"
+  notify: Restart monitoring stack
+
+- name: Grafana dashboard
+  ansible.builtin.copy:
+    src: infra-overview.json
+    dest: "{{ monitoring_dir }}/grafana/dashboards/infra-overview.json"
+    mode: "0644"
+  notify: Restart monitoring stack
+
+- name: Docker Compose file
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ monitoring_dir }}/docker-compose.yml"
+    mode: "0644"
+  notify: Restart monitoring stack
+
+- name: Start the monitoring stack
+  community.docker.docker_compose_v2:
+    project_src: "{{ monitoring_dir }}"
+    state: present

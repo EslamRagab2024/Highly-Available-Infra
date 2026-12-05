@@ -1,0 +1,43 @@
+---
+- name: Remove conflicting Podman packages
+  ansible.builtin.dnf:
+    name:
+      - podman
+      - podman-docker
+      - buildah
+    state: absent
+
+- name: Add the Docker repository
+  ansible.builtin.get_url:
+    url: https://download.docker.com/linux/centos/docker-ce.repo
+    dest: /etc/yum.repos.d/docker-ce.repo
+    mode: "0644"
+
+- name: Install Docker, Compose plugin and helpers
+  ansible.builtin.dnf:
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-compose-plugin
+      - python3-pip
+      - git
+      - nc
+    state: present
+
+- name: Install the Docker SDK for Python (needed by community.docker modules)
+  ansible.builtin.pip:
+    name: docker
+    executable: pip3
+
+- name: Start and enable Docker
+  ansible.builtin.systemd:
+    name: docker
+    state: started
+    enabled: true
+
+- name: Add ec2-user to the docker group
+  ansible.builtin.user:
+    name: ec2-user
+    groups: docker
+    append: true

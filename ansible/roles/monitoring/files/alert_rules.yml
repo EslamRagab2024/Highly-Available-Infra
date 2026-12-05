@@ -1,0 +1,60 @@
+groups:
+  - name: infrastructure
+    rules:
+      - alert: InstanceDown
+        expr: up{job=~"node-.*"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} stopped answering node_exporter for 1 minute"
+
+      - alert: HighCpu
+        expr: 100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[2m])) * 100) > 85
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CPU on {{ $labels.instance }} above 85% for 3 minutes (now {{ $value | printf \"%.0f\" }}%)"
+
+      - alert: HighMemory
+        expr: (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100 > 90
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Memory on {{ $labels.instance }} above 90% (now {{ $value | printf \"%.0f\" }}%)"
+
+      - alert: DiskAlmostFull
+        expr: (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}) * 100 < 15
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Disk {{ $labels.mountpoint }} on {{ $labels.instance }} has less than 15% free"
+
+  - name: application
+    rules:
+      - alert: AppInstanceDown
+        expr: probe_success{job="blackbox-instances"} == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "App instance {{ $labels.instance }} ({{ $labels.az }}) is not answering /health"
+
+      - alert: AppDown
+        expr: probe_success{job="blackbox-app"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The site does not answer 200 through the load balancer"
+
+      - alert: AppScaledOut
+        expr: count(up{job="node-app"} == 1) > 2
+        for: 1m
+        labels:
+          severity: info
+        annotations:
+          summary: "Auto Scaling added capacity: {{ $value }} app instances are running"

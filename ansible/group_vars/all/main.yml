@@ -1,0 +1,9 @@
+---
+# Monitoring
+slack_channel: "#proj-test"
+node_exporter_version: "1.8.2"
+prometheus_version: "v2.54.1"
+alertmanager_version: "v0.27.0"
+blackbox_version: "v0.25.0"
+grafana_version: "11.2.0"
+monitoring_dir: /opt/monitoring
