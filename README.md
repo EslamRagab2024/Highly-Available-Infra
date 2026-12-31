@@ -4,7 +4,6 @@ A two-tier web application on AWS built to **keep serving traffic when a server 
 
 ![Architecture](docs/ArchitectureHA.drawio.png)
 
-
 ## What it does
 
 - **Two environments from the same code**: `dev` and `prod` are Terraform **workspaces**, each with its own `.tfvars` file. `dev` is small and cheap (1 app server, single-AZ database). `prod` is highly available.
@@ -20,7 +19,7 @@ A two-tier web application on AWS built to **keep serving traffic when a server 
 |---|---|
 | Infrastructure as code | Terraform (modules, workspaces, S3 backend with lock file) |
 | Configuration | Ansible (roles, Jinja templates, Vault) |
-| CI/CD | Jenkins pipelines (planned next step) |
+| CI/CD | Jenkins pipeline (plan, manual approval, apply, Ansible monitoring stage) |
 | Compute and network | VPC, subnets, IGW, route tables, security groups, ALB, Auto Scaling Group, NAT instances |
 | Data | RDS PostgreSQL, ElastiCache Redis |
 | Monitoring | Prometheus, Alertmanager, Grafana, blackbox exporter, node exporter, Slack |
@@ -60,7 +59,8 @@ Prometheus discovers the app servers automatically through EC2 service discovery
 | Ansible monitoring (Prometheus, Grafana, Alertmanager) | Deployed, all targets `up` |
 | Slack alerts | Firing and resolved messages received |
 | State governance (S3 -> Lambda -> SES) | E-mail received after each change |
-| CI/CD with Jenkins | Planned next step |
+| Jenkins `infra-pipeline` | `prod` applied through the pipeline (plan, approval, apply), followed by the Ansible monitoring stage (`failed=0`, `unreachable=0`) |
+| Jenkins `app-pipeline` (rolling app release) | Planned next step |
 
 ## How to run it
 
@@ -103,8 +103,13 @@ When you are done: `scripts/terraform-env.sh prod destroy`. The prod environment
 - **New AWS region blocked by account validation.** EC2 returned `PendingVerification` in a region the account had never used. I destroyed the partial stack first (so no resources were orphaned), then moved `prod` to another region by changing a single variable.
 - **SSH suddenly refused.** My public IP had changed and no longer matched the `admin_cidrs` allowed by the bastion security group. Updating the variable and applying fixed it.
 
+- **Server ignored its startup script.** `user_data` only runs as a script when the very first line is `#!/bin/bash`. A comment above the shebang made cloud-init skip it, so the app never started and the load balancer returned 502. The boot log (`aws ec2 get-console-output`) showed it; moving the shebang to line 1 fixed it.
+- **Wrong Terraform output.** `alb_dns_name` returned the load balancer ARN because the module used `.arn` instead of `.dns_name`. Found when `curl` against the "DNS name" failed.
+- **Jenkins failed on a stale workspace.** After the state bucket was recreated, the Jenkins workspace still held `.terraform/environment` pointing to a workspace that no longer existed. `scripts/terraform-env.sh` now removes that file before `terraform init`.
+- **Tools missing for the `jenkins` user.** The pipeline could not find the `aws` CLI (PATH) or the Ansible collections. I added `/usr/local/bin` to Jenkins' PATH and installed pinned collections for that user, because the newest versions need a newer ansible-core.
+
 ## Known limitations
 
 - The bastion host and the monitoring server are single instances to keep the lab inside a small budget. Losing their Availability Zone loses SSH access or dashboards, not the website. They could become Auto Scaling Groups of one.
 - The app is served over plain HTTP. With a domain, an ACM certificate and an HTTPS listener would be added.
-- The first deployment was done by hand from a VM (Terraform, Ansible, `docker push`). Releasing through a Jenkins pipeline (test, build, push, rolling deploy) is the next step.
+- Jenkins runs directly on a VM, not in a managed setup. The infrastructure pipeline is working; the application release pipeline (test, build, push, rolling deploy) is the next step.
