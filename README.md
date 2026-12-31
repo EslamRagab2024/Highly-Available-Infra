@@ -4,6 +4,8 @@ A two-tier web application on AWS built to **keep serving traffic when a server 
 
 ![Architecture](docs/ArchitectureHA.drawio.png)
 
+The source of the diagram is `docs/architecture.drawio` (open it with https://app.diagrams.net).
+
 ## What it does
 
 - **Two environments from the same code**: `dev` and `prod` are Terraform **workspaces**, each with its own `.tfvars` file. `dev` is small and cheap (1 app server, single-AZ database). `prod` is highly available.
@@ -49,6 +51,20 @@ Alertmanager sends firing and resolved alerts to Slack.
 ![Slack alert](docs/alert-slack.png)
 
 Prometheus discovers the app servers automatically through EC2 service discovery (tags), so servers created by the Auto Scaling Group are monitored without any change.
+
+## CI/CD with Jenkins
+
+The `infra-pipeline` runs Terraform for the chosen environment: plan, manual approval, apply, then the Ansible monitoring stage. Credentials (AWS keys, DB password, Slack webhook, Grafana password) are stored in Jenkins and never in the repository. The screenshots below are the `prod` run: Ansible finished with `failed=0` and `unreachable=0`.
+
+![Ansible recap in Jenkins](docs/jenkins-ansible-recap.png)
+
+![Jenkins pipeline finished successfully](docs/jenkins-pipeline-success.png)
+
+## State governance
+
+Every change to the Terraform state in S3 triggers a Lambda function that sends an e-mail through SES (sender addresses hidden in the screenshot).
+
+![State change e-mails](docs/state-change-emails.png)
 
 ## Deployment status
 
